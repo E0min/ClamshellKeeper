@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://e0min.github.io/ClamshellKeeper/sitemap.xml

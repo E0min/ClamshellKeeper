@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">ClamshellKeeper social preview</title>
+  <desc id="desc">ClamshellKeeper, a macOS menu bar app for transparent MacBook clamshell keep-awake.</desc>
+  <rect width="1280" height="640" fill="#062f35"/>
+  <rect x="52" y="52" width="1176" height="536" rx="52" fill="#0b5961"/>
+  <circle cx="1040" cy="164" r="58" fill="#f8c257"/>
+  <circle cx="1068" cy="142" r="58" fill="#0b5961"/>
+  <image href="app-icon.png" x="96" y="138" width="364" height="364"/>
+  <text x="512" y="232" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="76" font-weight="800" fill="#fff7df">ClamshellKeeper</text>
+  <text x="518" y="310" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="32" font-weight="600" fill="#f8c257">MacBook clamshell keep-awake, without hiding pmset.</text>
+  <rect x="518" y="372" width="560" height="78" rx="20" fill="#062f35"/>
+  <text x="548" y="424" font-family="SFMono-Regular, Menlo, monospace" font-size="28" fill="#bceee6">pmset -a disablesleep 1 / 0</text>
+  <text x="520" y="506" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="24" fill="#d9fffa">Source-build-only until signed and notarized.</text>
+</svg>

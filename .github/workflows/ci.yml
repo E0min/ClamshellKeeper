@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Swift version
+        run: swift --version
+      - name: Build Swift package
+        run: swift build -c release
+      - name: Build app bundle
+        run: ./Scripts/build-app.sh
+      - name: Verify bundle signature
+        run: codesign --verify --deep --strict --verbose=2 build/ClamshellKeeper.app
+      - name: Validate Info.plist
+        run: plutil -lint build/ClamshellKeeper.app/Contents/Info.plist

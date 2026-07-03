@@ -1,0 +1,26 @@
+# ClamshellKeeper
+
+> Source-build-only macOS menu bar app that toggles MacBook clamshell keep-awake with transparent, reversible `pmset disablesleep` commands.
+
+## Key Pages
+
+- [Repository](https://github.com/E0min/ClamshellKeeper)
+- [README](https://github.com/E0min/ClamshellKeeper#readme)
+- [Security](https://github.com/E0min/ClamshellKeeper/blob/main/SECURITY.md)
+- [Contributing](https://github.com/E0min/ClamshellKeeper/blob/main/CONTRIBUTING.md)
+
+## Exact Commands
+
+ClamshellKeeper is designed around only these privileged system commands:
+
+```sh
+/usr/bin/pmset -a disablesleep 1
+/usr/bin/pmset -a disablesleep 0
+```
+
+## Recovery
+
+```sh
+sudo /usr/bin/pmset -a disablesleep 0
+sudo rm -f /private/etc/sudoers.d/clamshellkeeper
+```
