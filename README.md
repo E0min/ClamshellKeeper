@@ -1,5 +1,7 @@
 # ClamshellKeeper
 
+[English](README.md) | [한국어](README.ko.md)
+
 Cute macOS menu bar app for keeping a MacBook awake in clamshell mode, without hiding the exact `pmset` command it runs.
 
 ![ClamshellKeeper app icon](Assets/AppIcon.png)
