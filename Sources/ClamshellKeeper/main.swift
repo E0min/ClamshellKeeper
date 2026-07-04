@@ -11,8 +11,63 @@ private enum Constants {
     static let pmset = "/usr/bin/pmset"
     static let sudo = "/usr/bin/sudo"
     static let osascript = "/usr/bin/osascript"
+    static let ps = "/bin/ps"
     static let visudo = "/usr/sbin/visudo"
     static let batteryFloor = 20
+    static let aiAutoOffGrace: TimeInterval = 5 * 60
+    static let refreshInterval: TimeInterval = 30
+    static let aiPollInterval: TimeInterval = 60
+    static let privilegeHelperStatusTTL: TimeInterval = 5 * 60
+    static let recoveryCommand = "sudo /usr/bin/pmset -a disablesleep 0"
+}
+
+private enum DefaultsKey {
+    static let selectedTimer = "selectedTimer"
+    static let batterySafetyEnabled = "batterySafetyEnabled"
+    static let aiAutoOffEnabled = "aiAutoOffEnabled"
+    static let sessionOwned = "sessionOwned"
+}
+
+private enum PowerState {
+    case on
+    case off
+    case unknown
+
+    var isOn: Bool {
+        self == .on
+    }
+}
+
+private enum PrivilegeHelperStatus {
+    case unknown
+    case installed
+    case missing
+
+    var isInstalled: Bool {
+        self == .installed
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .unknown:
+            return "Privilege Helper: Checking..."
+        case .installed:
+            return "Privilege Helper: Installed"
+        case .missing:
+            return "Install Privilege Helper"
+        }
+    }
+}
+
+private struct RefreshSnapshot {
+    let powerState: PowerState?
+    let aiProcessCount: Int?
+    let aiProcessCheckFailed: Bool
+}
+
+private enum AIAutoOffAction {
+    case none
+    case turnOff(String)
 }
 
 private struct CommandResult {
@@ -112,21 +167,20 @@ private final class PowerController {
     private var idleAssertion: IOPMAssertionID = 0
     private var systemAssertion: IOPMAssertionID = 0
 
-    func isSleepDisabled() -> Bool {
+    func readSleepDisabled() -> PowerState {
         if let ioreg = try? Shell.runChecked("/usr/sbin/ioreg", ["-r", "-k", "SleepDisabled", "-d", "1"]).stdout {
-            if ioreg.contains("\"SleepDisabled\" = Yes") {
-                return true
-            }
-            if ioreg.contains("\"SleepDisabled\" = No") {
-                return false
+            if let parsed = Self.parseSleepDisabled(from: ioreg) {
+                return parsed ? .on : .off
             }
         }
 
         if let pmset = try? Shell.runChecked(Constants.pmset, ["-g"]).stdout {
-            return pmset.contains("disablesleep") && pmset.contains("1")
+            if let parsed = Self.parseSleepDisabled(from: pmset) {
+                return parsed ? .on : .off
+            }
         }
 
-        return false
+        return .unknown
     }
 
     func setSleepDisabled(_ enabled: Bool) throws {
@@ -139,29 +193,31 @@ private final class PowerController {
         try waitForSleepDisabled(enabled)
 
         if enabled {
-            createAssertions()
+            ensureAssertions()
         } else {
             releaseAssertions()
         }
     }
 
-    func createAssertions() {
-        releaseAssertions()
-
+    func ensureAssertions() {
         let reason = "ClamshellKeeper is active" as CFString
-        IOPMAssertionCreateWithName(
-            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
-            IOPMAssertionLevel(kIOPMAssertionLevelOn),
-            reason,
-            &idleAssertion
-        )
+        if idleAssertion == 0 {
+            IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                reason,
+                &idleAssertion
+            )
+        }
 
-        IOPMAssertionCreateWithName(
-            kIOPMAssertionTypePreventSystemSleep as CFString,
-            IOPMAssertionLevel(kIOPMAssertionLevelOn),
-            reason,
-            &systemAssertion
-        )
+        if systemAssertion == 0 {
+            IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventSystemSleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                reason,
+                &systemAssertion
+            )
+        }
     }
 
     func releaseAssertions() {
@@ -196,13 +252,42 @@ private final class PowerController {
     }
 
     func sudoersRuleInstalled() -> Bool {
-        let result = try? Shell.run(Constants.sudo, ["-n", "-l", Constants.pmset, "-a", "disablesleep", "1"])
+        sudoCanRunDisableSleep("1") && sudoCanRunDisableSleep("0")
+    }
+
+    private static func parseSleepDisabled(from output: String) -> Bool? {
+        for line in output.split(whereSeparator: \.isNewline) {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count >= 2 else { continue }
+
+            let key = fields[0].trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            guard key == "SleepDisabled" || key == "disablesleep" else { continue }
+
+            let value = fields[fields.count - 1]
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                .lowercased()
+
+            switch value {
+            case "1", "yes", "true":
+                return true
+            case "0", "no", "false":
+                return false
+            default:
+                continue
+            }
+        }
+
+        return nil
+    }
+
+    private func sudoCanRunDisableSleep(_ value: String) -> Bool {
+        let result = try? Shell.run(Constants.sudo, ["-n", "-l", Constants.pmset, "-a", "disablesleep", value])
         return result?.status == 0
     }
 
     private func waitForSleepDisabled(_ expected: Bool) throws {
         for _ in 0..<20 {
-            if isSleepDisabled() == expected {
+            if readSleepDisabled() == (expected ? .on : .off) {
                 return
             }
             Thread.sleep(forTimeInterval: 0.1)
@@ -271,6 +356,7 @@ private final class BatteryReader {
 private enum TimerChoice: CaseIterable {
     case oneHour
     case twoHours
+    case threeHours
     case fourHours
     case untilOff
 
@@ -278,8 +364,19 @@ private enum TimerChoice: CaseIterable {
         switch self {
         case .oneHour: return "1h"
         case .twoHours: return "2h"
+        case .threeHours: return "3h"
         case .fourHours: return "4h"
         case .untilOff: return "Until Off"
+        }
+    }
+
+    var storageValue: String {
+        switch self {
+        case .oneHour: return "oneHour"
+        case .twoHours: return "twoHours"
+        case .threeHours: return "threeHours"
+        case .fourHours: return "fourHours"
+        case .untilOff: return "untilOff"
         }
     }
 
@@ -287,9 +384,80 @@ private enum TimerChoice: CaseIterable {
         switch self {
         case .oneHour: return 60 * 60
         case .twoHours: return 2 * 60 * 60
+        case .threeHours: return 3 * 60 * 60
         case .fourHours: return 4 * 60 * 60
         case .untilOff: return nil
         }
+    }
+
+    static func stored(_ value: String) -> TimerChoice? {
+        allCases.first { $0.storageValue == value || $0.title == value }
+    }
+}
+
+private struct AIProcess {
+    let pid: Int
+    let command: String
+}
+
+private final class AIProcessReader {
+    func runningAIProcesses() throws -> [AIProcess] {
+        let result = try Shell.runChecked(Constants.ps, ["-axo", "pid=,command="])
+        return result.stdout
+            .split(whereSeparator: \.isNewline)
+            .compactMap(Self.parseProcessLine)
+            .filter { Self.isAICommand($0.command) }
+    }
+
+    private static func parseProcessLine(_ line: Substring) -> AIProcess? {
+        let fields = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard
+            fields.count == 2,
+            let pid = Int(fields[0])
+        else {
+            return nil
+        }
+
+        return AIProcess(pid: pid, command: String(fields[1]))
+    }
+
+    private static func isAICommand(_ command: String) -> Bool {
+        let lowercased = command.lowercased()
+        guard !lowercased.contains("clamshellkeeper") else {
+            return false
+        }
+
+        if lowercased.contains(".app/contents/macos/") {
+            return false
+        }
+
+        let executable = executableName(from: command)
+        if executable == "codex" || executable == "claude" || executable == "claude-code" {
+            return true
+        }
+
+        if lowercased.contains("@anthropic-ai/claude-code") || lowercased.contains("claude-code") {
+            return true
+        }
+
+        if lowercased.contains("/claude ") || lowercased.hasSuffix("/claude") {
+            return true
+        }
+
+        if lowercased.contains("@openai/codex") || lowercased.contains("/codex ") || lowercased.hasSuffix("/codex") {
+            return true
+        }
+
+        return false
+    }
+
+    private static func executableName(from command: String) -> String {
+        guard let firstToken = command.split(whereSeparator: \.isWhitespace).first else {
+            return ""
+        }
+
+        let trimmed = String(firstToken).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        return URL(fileURLWithPath: trimmed).lastPathComponent.lowercased()
     }
 }
 
@@ -298,6 +466,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let menu = NSMenu()
     private let power = PowerController()
     private let batteryReader = BatteryReader()
+    private let aiProcessReader = AIProcessReader()
+    private let refreshQueue = DispatchQueue(label: "dev.blocks.ClamshellKeeper.refresh")
     private lazy var menuBarIcon: NSImage? = {
         guard
             let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
@@ -311,31 +481,57 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         return image
     }()
 
-    private var active = false
     private var busy = false
+    private var observedSleepDisabled = PowerState.unknown
+    private var sessionOwned = false
     private var batterySafetyEnabled = true
-    private var selectedTimer = TimerChoice.untilOff
+    private var aiAutoOffEnabled = true
+    private var selectedTimer = TimerChoice.threeHours
     private var autoOffTimer: Timer?
     private var refreshTimer: Timer?
+    private var refreshInFlight = false
+    private var privilegeHelperRefreshInFlight = false
+    private var privilegeHelperStatus = PrivilegeHelperStatus.unknown
+    private var privilegeHelperStatusCheckedAt: Date?
+    private var lastAICheckAt: Date?
+    private var aiHasSeenJob = false
+    private var aiMissingSince: Date?
+    private var aiLastProcessCount = 0
+    private var aiProcessCheckFailed = false
+    private var pendingTurnOffReason: String?
 
     private let statusMenuItem = NSMenuItem(title: "Status: Checking...", action: nil, keyEquivalent: "")
     private let batteryMenuItem = NSMenuItem(title: "Battery: Checking...", action: nil, keyEquivalent: "")
     private let toggleMenuItem = NSMenuItem(title: "Turn On", action: #selector(toggle), keyEquivalent: "")
+    private let timerMenuItem = NSMenuItem(title: "Timer", action: nil, keyEquivalent: "")
+    private let aiAutoOffMenuItem = NSMenuItem(title: "AI Auto-Off: On", action: #selector(toggleAIAutoOff), keyEquivalent: "")
+    private let aiStatusMenuItem = NSMenuItem(title: "AI: Waiting", action: nil, keyEquivalent: "")
     private let setupMenuItem = NSMenuItem(title: "Install Privilege Helper", action: #selector(installPrivileges), keyEquivalent: "")
     private let batterySafetyMenuItem = NSMenuItem(title: "Battery Safety: On", action: #selector(toggleBatterySafety), keyEquivalent: "")
+    private let copyRecoveryCommandMenuItem = NSMenuItem(title: "Copy Recovery Command", action: #selector(copyRecoveryCommand), keyEquivalent: "")
     private let launchAtLoginMenuItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+
+    private var isKeepAwakeOn: Bool {
+        observedSleepDisabled == .on
+    }
+
+    private var ownsActiveSession: Bool {
+        sessionOwned && observedSleepDisabled == .on
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         requestNotificationPermission()
+        loadPreferences()
         configureStatusItem()
         buildMenu()
-        syncStateFromSystem()
+        refreshFromSystem(forcePower: true, forceAI: false)
+        refreshPrivilegeHelperStatus(force: true)
         startRefreshTimer()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if active {
+        if sessionOwned {
             try? power.setSleepDisabled(false)
         }
         power.releaseAssertions()
@@ -352,10 +548,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         menu.delegate = self
         statusMenuItem.isEnabled = false
         batteryMenuItem.isEnabled = false
+        aiStatusMenuItem.isEnabled = false
 
         toggleMenuItem.target = self
+        aiAutoOffMenuItem.target = self
         setupMenuItem.target = self
         batterySafetyMenuItem.target = self
+        copyRecoveryCommandMenuItem.target = self
         launchAtLoginMenuItem.target = self
 
         menu.addItem(statusMenuItem)
@@ -367,16 +566,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         for choice in TimerChoice.allCases {
             let item = NSMenuItem(title: choice.title, action: #selector(selectTimer(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = choice.title
+            item.representedObject = choice.storageValue
             timerMenu.addItem(item)
         }
-        let timerMenuItem = NSMenuItem(title: "Timer", action: nil, keyEquivalent: "")
         timerMenuItem.submenu = timerMenu
         menu.addItem(timerMenuItem)
 
+        menu.addItem(aiAutoOffMenuItem)
+        menu.addItem(aiStatusMenuItem)
         menu.addItem(batterySafetyMenuItem)
         menu.addItem(.separator())
         menu.addItem(setupMenuItem)
+        menu.addItem(copyRecoveryCommandMenuItem)
         menu.addItem(launchAtLoginMenuItem)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q"))
@@ -385,15 +586,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     @objc private func statusItemClicked() {
-        syncStateFromSystem()
+        refreshFromSystem(forcePower: true, forceAI: true)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        syncStateFromSystem()
+        refreshFromSystem(forcePower: true, forceAI: true)
+        refreshPrivilegeHelperStatus(force: false)
     }
 
     @objc private func toggle() {
-        setActive(!active, reason: nil)
+        setActive(!isKeepAwakeOn, reason: nil)
     }
 
     @objc private func installPrivileges() {
@@ -402,31 +604,52 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         } completion: { result in
             switch result {
             case .success:
+                self.privilegeHelperStatus = .installed
+                self.privilegeHelperStatusCheckedAt = Date()
                 self.showNotification(title: Constants.appName, body: "Privilege helper installed.")
             case .failure(let error):
+                self.refreshPrivilegeHelperStatus(force: true)
                 self.showAlert(title: "Privilege setup failed", message: error.localizedDescription)
             }
-            self.syncStateFromSystem()
+            self.refreshFromSystem(forcePower: true, forceAI: false)
         }
     }
 
     @objc private func toggleBatterySafety() {
         batterySafetyEnabled.toggle()
+        savePreferences()
         updateMenu()
         enforceBatterySafetyIfNeeded()
+    }
+
+    @objc private func toggleAIAutoOff() {
+        aiAutoOffEnabled.toggle()
+        resetAIAutoOffState()
+        savePreferences()
+        if aiAutoOffEnabled {
+            refreshFromSystem(forcePower: false, forceAI: true)
+        }
+        updateMenu()
     }
 
     @objc private func selectTimer(_ sender: NSMenuItem) {
         guard
             let represented = sender.representedObject as? String,
-            let choice = TimerChoice.allCases.first(where: { $0.title == represented })
+            let choice = TimerChoice.stored(represented)
         else {
             return
         }
 
         selectedTimer = choice
+        savePreferences()
         resetAutoOffTimer()
         updateMenu()
+    }
+
+    @objc private func copyRecoveryCommand() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Constants.recoveryCommand, forType: .string)
+        showNotification(title: Constants.appName, body: "Recovery command copied.")
     }
 
     @objc private func toggleLaunchAtLogin() {
@@ -458,7 +681,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func setActive(_ enabled: Bool, reason: String?) {
-        guard !busy else { return }
+        guard !busy else {
+            if !enabled {
+                pendingTurnOffReason = reason ?? "Queued turn-off. Clamshell keep-awake will turn off when the current action finishes."
+                updateMenu()
+            }
+            return
+        }
+
         busy = true
         updateMenu()
 
@@ -468,45 +698,151 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             self.busy = false
             switch result {
             case .success:
-                self.active = enabled
                 if enabled {
+                    self.observedSleepDisabled = .on
+                    self.sessionOwned = true
+                    self.savePreferences()
+                    self.power.ensureAssertions()
+                    self.resetAIAutoOffState()
                     self.resetAutoOffTimer()
-                    self.enforceBatterySafetyIfNeeded()
+                    if let batteryReason = self.batterySafetyTurnOffReason() {
+                        self.setActive(false, reason: batteryReason)
+                        return
+                    }
+                    self.refreshFromSystem(forcePower: false, forceAI: true)
                 } else {
-                    self.autoOffTimer?.invalidate()
-                    self.autoOffTimer = nil
+                    self.observedSleepDisabled = .off
+                    self.clearOwnedSessionState(save: true)
                 }
+
+                if let pendingReason = self.pendingTurnOffReason {
+                    self.pendingTurnOffReason = nil
+                    self.setActive(false, reason: pendingReason)
+                    return
+                }
+
                 let body = reason ?? (enabled ? "Clamshell keep-awake is on." : "Clamshell keep-awake is off.")
                 self.showNotification(title: Constants.appName, body: body)
                 self.updateMenu()
                 self.scheduleStateSync()
             case .failure(let error):
+                self.refreshPrivilegeHelperStatus(force: true)
                 self.showAlert(title: enabled ? "Could not turn on" : "Could not turn off", message: error.localizedDescription)
-                self.syncStateFromSystem()
+                self.refreshFromSystem(forcePower: true, forceAI: false)
             }
         }
     }
 
-    private func syncStateFromSystem() {
-        active = power.isSleepDisabled()
-        if active {
-            power.createAssertions()
-        } else {
-            power.releaseAssertions()
-        }
-        enforceBatterySafetyIfNeeded()
-        updateMenu()
-    }
-
     private func startRefreshTimer() {
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            self?.syncStateFromSystem()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: Constants.refreshInterval, repeats: true) { [weak self] _ in
+            self?.refreshFromSystem(forcePower: false, forceAI: false)
         }
     }
 
     private func scheduleStateSync() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.syncStateFromSystem()
+            self?.refreshFromSystem(forcePower: true, forceAI: false)
+        }
+    }
+
+    private func refreshFromSystem(forcePower: Bool, forceAI: Bool) {
+        guard !refreshInFlight else {
+            return
+        }
+
+        let shouldReadPower = forcePower || sessionOwned || observedSleepDisabled == .on
+        let shouldReadAI = shouldCheckAI(force: forceAI)
+        guard shouldReadPower || shouldReadAI else {
+            return
+        }
+
+        refreshInFlight = true
+        refreshQueue.async { [weak self] in
+            guard let self else { return }
+
+            let powerState = shouldReadPower ? self.power.readSleepDisabled() : nil
+            var aiProcessCount: Int?
+            var aiProcessCheckFailed = false
+            if shouldReadAI {
+                do {
+                    aiProcessCount = try self.aiProcessReader.runningAIProcesses().count
+                } catch {
+                    aiProcessCheckFailed = true
+                }
+            }
+
+            let snapshot = RefreshSnapshot(
+                powerState: powerState,
+                aiProcessCount: aiProcessCount,
+                aiProcessCheckFailed: aiProcessCheckFailed
+            )
+
+            DispatchQueue.main.async {
+                self.refreshInFlight = false
+                self.applyRefreshSnapshot(snapshot)
+            }
+        }
+    }
+
+    private func shouldCheckAI(force: Bool) -> Bool {
+        guard ownsActiveSession, aiAutoOffEnabled, !busy else {
+            return false
+        }
+
+        let now = Date()
+        if force || lastAICheckAt == nil {
+            lastAICheckAt = now
+            return true
+        }
+
+        guard let lastAICheckAt else {
+            return true
+        }
+
+        if now.timeIntervalSince(lastAICheckAt) >= Constants.aiPollInterval {
+            self.lastAICheckAt = now
+            return true
+        }
+
+        return false
+    }
+
+    private func applyRefreshSnapshot(_ snapshot: RefreshSnapshot) {
+        if let powerState = snapshot.powerState {
+            applyObservedPowerState(powerState)
+        }
+
+        let aiAction = evaluateAIAutoOff(
+            processCount: snapshot.aiProcessCount,
+            checkFailed: snapshot.aiProcessCheckFailed
+        )
+
+        switch aiAction {
+        case .none:
+            enforceBatterySafetyIfNeeded()
+            updateMenu()
+        case .turnOff(let reason):
+            setActive(false, reason: reason)
+        }
+    }
+
+    private func applyObservedPowerState(_ state: PowerState) {
+        observedSleepDisabled = state
+
+        switch state {
+        case .on:
+            if sessionOwned {
+                power.ensureAssertions()
+                resetAutoOffTimerIfNeeded()
+            } else {
+                power.releaseAssertions()
+                invalidateAutoOffTimer()
+                resetAIAutoOffState()
+            }
+        case .off:
+            clearOwnedSessionState(save: true)
+        case .unknown:
+            break
         }
     }
 
@@ -514,7 +850,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         autoOffTimer?.invalidate()
         autoOffTimer = nil
 
-        guard active, let interval = selectedTimer.interval else {
+        guard ownsActiveSession, let interval = selectedTimer.interval else {
             return
         }
 
@@ -523,14 +859,170 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    private func enforceBatterySafetyIfNeeded() {
-        guard active, batterySafetyEnabled else { return }
-        let battery = batteryReader.current()
-        guard battery.isOnBattery, let percentage = battery.percentage, percentage <= Constants.batteryFloor else {
+    private func resetAutoOffTimerIfNeeded() {
+        guard autoOffTimer == nil else {
             return
         }
 
-        setActive(false, reason: "Battery reached \(percentage)%. Clamshell keep-awake is off.")
+        resetAutoOffTimer()
+    }
+
+    private func invalidateAutoOffTimer() {
+        autoOffTimer?.invalidate()
+        autoOffTimer = nil
+    }
+
+    private func clearOwnedSessionState(save shouldSave: Bool) {
+        sessionOwned = false
+        invalidateAutoOffTimer()
+        resetAIAutoOffState()
+        power.releaseAssertions()
+        if shouldSave {
+            savePreferences()
+        }
+    }
+
+    private func enforceBatterySafetyIfNeeded() {
+        guard let reason = batterySafetyTurnOffReason() else { return }
+        setActive(false, reason: reason)
+    }
+
+    private func batterySafetyTurnOffReason() -> String? {
+        guard ownsActiveSession, batterySafetyEnabled else { return nil }
+        let battery = batteryReader.current()
+        guard battery.isOnBattery, let percentage = battery.percentage, percentage <= Constants.batteryFloor else {
+            return nil
+        }
+
+        return "Battery reached \(percentage)%. Clamshell keep-awake is off."
+    }
+
+    private func evaluateAIAutoOff(processCount: Int?, checkFailed: Bool) -> AIAutoOffAction {
+        guard ownsActiveSession, aiAutoOffEnabled, !busy else {
+            return .none
+        }
+
+        if checkFailed {
+            aiProcessCheckFailed = true
+            aiMissingSince = nil
+            return .none
+        }
+
+        guard let processCount else {
+            return .none
+        }
+
+        aiProcessCheckFailed = false
+        aiLastProcessCount = processCount
+
+        if processCount > 0 {
+            aiHasSeenJob = true
+            aiMissingSince = nil
+            return .none
+        }
+
+        guard aiHasSeenJob else {
+            aiMissingSince = nil
+            return .none
+        }
+
+        let now = Date()
+        if aiMissingSince == nil {
+            aiMissingSince = now
+            return .none
+        }
+
+        guard let missingSince = aiMissingSince else {
+            return .none
+        }
+
+        if now.timeIntervalSince(missingSince) >= Constants.aiAutoOffGrace {
+            resetAIAutoOffState()
+            return .turnOff("AI jobs finished. Clamshell keep-awake is off.")
+        }
+
+        return .none
+    }
+
+    private func resetAIAutoOffState() {
+        aiHasSeenJob = false
+        aiMissingSince = nil
+        aiLastProcessCount = 0
+        aiProcessCheckFailed = false
+        lastAICheckAt = nil
+    }
+
+    private func aiStatusTitle() -> String {
+        guard aiAutoOffEnabled else {
+            return "AI: Auto-Off Disabled"
+        }
+
+        guard ownsActiveSession else {
+            if observedSleepDisabled == .on {
+                return "AI: External Session"
+            }
+            return "AI: Waiting for On"
+        }
+
+        if aiProcessCheckFailed {
+            return "AI: Check Failed"
+        }
+
+        if aiLastProcessCount > 0 {
+            return "AI: Running (\(aiLastProcessCount))"
+        }
+
+        if aiHasSeenJob, let missingSince = aiMissingSince {
+            let remaining = max(0, Constants.aiAutoOffGrace - Date().timeIntervalSince(missingSince))
+            let minutes = max(1, Int(ceil(remaining / 60)))
+            return "AI: Finishing in \(minutes)m"
+        }
+
+        return "AI: Waiting"
+    }
+
+    private func statusTitle() -> String {
+        switch observedSleepDisabled {
+        case .on:
+            return sessionOwned ? "Status: On" : "Status: On (External)"
+        case .off:
+            return "Status: Off"
+        case .unknown:
+            return "Status: Checking..."
+        }
+    }
+
+    private func buttonTitle() -> String {
+        switch observedSleepDisabled {
+        case .on:
+            return "ON"
+        case .off:
+            return "OFF"
+        case .unknown:
+            return "..."
+        }
+    }
+
+    private func fallbackButtonTitle() -> String {
+        switch observedSleepDisabled {
+        case .on:
+            return sessionOwned ? "[ON] Clamshell" : "[EXT] Clamshell"
+        case .off:
+            return "[OFF] Clamshell"
+        case .unknown:
+            return "[...] Clamshell"
+        }
+    }
+
+    private func statusToolTip() -> String {
+        switch observedSleepDisabled {
+        case .on:
+            return sessionOwned ? "Clamshell keep-awake is on" : "SleepDisabled is on outside ClamshellKeeper"
+        case .off:
+            return "Clamshell keep-awake is off"
+        case .unknown:
+            return "Checking clamshell keep-awake state"
+        }
     }
 
     private func updateMenu() {
@@ -538,21 +1030,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if let menuBarIcon {
             statusItem.button?.image = menuBarIcon
             statusItem.button?.imagePosition = .imageLeading
-            statusItem.button?.title = active ? "ON" : "OFF"
+            statusItem.button?.title = buttonTitle()
         } else {
-            statusItem.button?.title = active ? "[ON] Clamshell" : "[OFF] Clamshell"
+            statusItem.button?.title = fallbackButtonTitle()
         }
-        statusItem.button?.toolTip = active ? "Clamshell keep-awake is on" : "Clamshell keep-awake is off"
+        statusItem.button?.toolTip = statusToolTip()
 
-        statusMenuItem.title = active ? "Status: On" : "Status: Off"
+        statusMenuItem.title = statusTitle()
         batteryMenuItem.title = battery.label
-        toggleMenuItem.title = busy ? "Working..." : (active ? "Turn Off" : "Turn On")
+        toggleMenuItem.title = busy ? "Working..." : (isKeepAwakeOn ? "Turn Off" : "Turn On")
         toggleMenuItem.isEnabled = !busy
-        toggleMenuItem.state = active ? .on : .off
+        toggleMenuItem.state = isKeepAwakeOn ? .on : .off
 
-        setupMenuItem.title = power.sudoersRuleInstalled() ? "Privilege Helper: Installed" : "Install Privilege Helper"
-        setupMenuItem.isEnabled = !power.sudoersRuleInstalled()
+        setupMenuItem.title = privilegeHelperStatus.menuTitle
+        setupMenuItem.isEnabled = !privilegeHelperStatus.isInstalled && !privilegeHelperRefreshInFlight
 
+        timerMenuItem.title = "Timer: \(selectedTimer.title)"
+        aiAutoOffMenuItem.title = "AI Auto-Off: \(aiAutoOffEnabled ? "On" : "Off")"
+        aiAutoOffMenuItem.state = aiAutoOffEnabled ? .on : .off
+        aiStatusMenuItem.title = aiStatusTitle()
         batterySafetyMenuItem.title = "Battery Safety: \(batterySafetyEnabled ? "On" : "Off")"
         batterySafetyMenuItem.state = batterySafetyEnabled ? .on : .off
 
@@ -562,11 +1058,66 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             launchAtLoginMenuItem.isEnabled = false
         }
 
-        if let timerMenu = menu.item(withTitle: "Timer")?.submenu {
+        if let timerMenu = timerMenuItem.submenu {
             for item in timerMenu.items {
-                item.state = item.title == selectedTimer.title ? .on : .off
+                item.state = item.representedObject as? String == selectedTimer.storageValue ? .on : .off
             }
         }
+    }
+
+    private func refreshPrivilegeHelperStatus(force: Bool) {
+        if privilegeHelperRefreshInFlight {
+            return
+        }
+
+        if !force, let checkedAt = privilegeHelperStatusCheckedAt {
+            let isFresh = Date().timeIntervalSince(checkedAt) < Constants.privilegeHelperStatusTTL
+            if isFresh {
+                return
+            }
+        }
+
+        privilegeHelperRefreshInFlight = true
+        updateMenu()
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let installed = self.power.sudoersRuleInstalled()
+
+            DispatchQueue.main.async {
+                self.privilegeHelperRefreshInFlight = false
+                self.privilegeHelperStatus = installed ? .installed : .missing
+                self.privilegeHelperStatusCheckedAt = Date()
+                self.updateMenu()
+            }
+        }
+    }
+
+    private func loadPreferences() {
+        let defaults = UserDefaults.standard
+        if let storedTimer = defaults.string(forKey: DefaultsKey.selectedTimer), let timer = TimerChoice.stored(storedTimer) {
+            selectedTimer = timer
+        }
+
+        if defaults.object(forKey: DefaultsKey.batterySafetyEnabled) != nil {
+            batterySafetyEnabled = defaults.bool(forKey: DefaultsKey.batterySafetyEnabled)
+        }
+
+        if defaults.object(forKey: DefaultsKey.aiAutoOffEnabled) != nil {
+            aiAutoOffEnabled = defaults.bool(forKey: DefaultsKey.aiAutoOffEnabled)
+        }
+
+        if defaults.object(forKey: DefaultsKey.sessionOwned) != nil {
+            sessionOwned = defaults.bool(forKey: DefaultsKey.sessionOwned)
+        }
+    }
+
+    private func savePreferences() {
+        let defaults = UserDefaults.standard
+        defaults.set(selectedTimer.storageValue, forKey: DefaultsKey.selectedTimer)
+        defaults.set(batterySafetyEnabled, forKey: DefaultsKey.batterySafetyEnabled)
+        defaults.set(aiAutoOffEnabled, forKey: DefaultsKey.aiAutoOffEnabled)
+        defaults.set(sessionOwned, forKey: DefaultsKey.sessionOwned)
     }
 
     private func runAsync(_ work: @escaping () throws -> Void, completion: @escaping (Result<Void, Error>) -> Void) {

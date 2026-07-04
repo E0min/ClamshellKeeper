@@ -6,3 +6,6 @@
 *.zip
 *.dmg
 *.log
+.kkirikkiri/
+docs/ROADMAP*.md
+docs/SUCCESS_RUBRIC*.md

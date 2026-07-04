@@ -2,11 +2,26 @@
 
 [English](README.md) | [한국어](README.ko.md)
 
-Cute macOS menu bar app for keeping a MacBook awake in clamshell mode, without hiding the exact `pmset` command it runs.
+macOS menu bar app for keeping a MacBook awake in clamshell mode, without hiding the exact `pmset` command it runs. It now defaults to a 3h session and can turn itself off after Codex or Claude Code CLI work appears to finish.
 
 ![ClamshellKeeper app icon](Assets/AppIcon.png)
 
 > Source-build-only preview. No public `.app.zip` is provided until the app is Developer ID signed, notarized, stapled, checksumed, and Gatekeeper-tested.
+
+## Why This Exists
+
+When a MacBook is closed and used with an external display, keyboard, and power adapter, some workflows need `pmset -a disablesleep 1`. That setting is system-wide, and it is easy to forget to undo it after the work is done.
+
+ClamshellKeeper puts that switch in the menu bar while keeping the default behavior bounded and reversible.
+
+## What's New
+
+- Turning keep-awake on starts a `3h` timer by default.
+- After a Codex or Claude Code CLI process has been seen, keep-awake turns off if those AI processes are gone for 5 minutes.
+- Battery safety turns keep-awake off at 20% while on battery power.
+- The app distinguishes sessions it turned on from an already-enabled external `SleepDisabled` state.
+- The optional helper allows only `pmset -a disablesleep 1` and `pmset -a disablesleep 0`.
+- The recovery command can be copied from the menu.
 
 ## What It Does
 
@@ -17,7 +32,7 @@ ClamshellKeeper toggles only these system power commands:
 /usr/bin/pmset -a disablesleep 0
 ```
 
-Admin rights are needed because `pmset -a disablesleep` changes system-wide macOS power settings. The optional sudoers helper grants only those two exact commands, not broad passwordless sudo.
+Admin rights are needed because `pmset -a disablesleep` changes system-wide macOS power settings. The optional sudoers helper grants only those two exact commands, not broad passwordless sudo. It does not install a persistent privileged daemon.
 
 ## Build From Source
 
@@ -45,6 +60,8 @@ Install it locally:
 ditto build/ClamshellKeeper.app "$HOME/Applications/ClamshellKeeper.app"
 open "$HOME/Applications/ClamshellKeeper.app"
 ```
+
+If an older copy is already running, quit it from the menu bar and open it again.
 
 ## Enable The Limited Helper
 
@@ -89,10 +106,14 @@ rm -rf "$HOME/Applications/ClamshellKeeper.app"
 
 ## Safety Defaults
 
+- Turning keep-awake on starts with a 3h timer by default.
+- Timers are available for 1h, 2h, 3h, 4h, or Until Off.
+- AI Auto-Off is on by default. After ClamshellKeeper sees a Codex or Claude Code CLI process, it turns keep-awake off if those AI processes are gone for 5 minutes.
+- AI Auto-Off is process-based. If Codex or Claude Code stays open at an interactive prompt, ClamshellKeeper treats it as still running.
 - Battery safety is on by default.
 - If the Mac is on battery and reaches 20%, ClamshellKeeper turns keep-awake off.
-- Timers are available for 1h, 2h, 4h, or Until Off.
-- Quitting the app turns keep-awake off.
+- Timer, battery safety, and AI Auto-Off preferences are saved between launches.
+- Quitting the app turns off app-owned keep-awake sessions.
 - Recovery command if anything looks wrong:
 
 ```sh
@@ -106,6 +127,12 @@ Relevant implementation paths:
 - Power and sudoers flow: [`Sources/ClamshellKeeper/main.swift`](Sources/ClamshellKeeper/main.swift)
 - App bundle build: [`Scripts/build-app.sh`](Scripts/build-app.sh)
 - Limited sudoers installer: [`Scripts/install-sudoers.sh`](Scripts/install-sudoers.sh)
+
+## Limits
+
+- The app does not directly control display sleep, Wi-Fi, or network policy.
+- AI Auto-Off is process-based. If an AI CLI remains open at a prompt, the app cannot know that the actual task is finished.
+- If another app or a manual command enabled `SleepDisabled`, ClamshellKeeper shows it as an external session and does not apply automatic policies.
 
 ## How It Compares
 
