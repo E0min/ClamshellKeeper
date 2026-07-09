@@ -1,5 +1,7 @@
 import AppKit
+import CoreGraphics
 import Foundation
+import IOKit.graphics
 import IOKit.ps
 import IOKit.pwr_mgt
 import ServiceManagement
@@ -18,6 +20,10 @@ private enum Constants {
     static let refreshInterval: TimeInterval = 30
     static let aiPollInterval: TimeInterval = 60
     static let privilegeHelperStatusTTL: TimeInterval = 5 * 60
+    static let displaySleepDelay: TimeInterval = 1.2
+    static let displayIdleResleepDelay: TimeInterval = 60
+    static let displayActivityTimestampTolerance: TimeInterval = 1
+    static let dimmedBrightness: Float = 0
     static let recoveryCommand = "sudo /usr/bin/pmset -a disablesleep 0"
 }
 
@@ -25,6 +31,7 @@ private enum DefaultsKey {
     static let selectedTimer = "selectedTimer"
     static let batterySafetyEnabled = "batterySafetyEnabled"
     static let aiAutoOffEnabled = "aiAutoOffEnabled"
+    static let sleepDisplaysOnStart = "sleepDisplaysOnStart"
     static let sessionOwned = "sessionOwned"
 }
 
@@ -353,6 +360,128 @@ private final class BatteryReader {
     }
 }
 
+private final class DisplayController {
+    private let lock = NSLock()
+    private var brightnessBeforeDim: [UInt64: Float] = [:]
+
+    func sleepDisplaysOrDimFallback() {
+        do {
+            _ = try Shell.runChecked(Constants.pmset, ["displaysleepnow"])
+        } catch {
+            dimDisplays()
+        }
+    }
+
+    func restoreBrightness() {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard !brightnessBeforeDim.isEmpty else {
+            return
+        }
+
+        for service in displayServices() {
+            defer { IOObjectRelease(service) }
+            guard let id = registryID(for: service), let brightness = brightnessBeforeDim[id] else {
+                continue
+            }
+
+            IODisplaySetFloatParameter(
+                service,
+                0,
+                kIODisplayBrightnessKey as NSString,
+                min(max(brightness, 0), 1)
+            )
+        }
+
+        brightnessBeforeDim.removeAll()
+    }
+
+    private func dimDisplays() {
+        lock.lock()
+        defer { lock.unlock() }
+
+        for service in displayServices() {
+            defer { IOObjectRelease(service) }
+
+            guard let id = registryID(for: service) else {
+                continue
+            }
+
+            if brightnessBeforeDim[id] == nil {
+                var brightness: Float = 0
+                let readResult = IODisplayGetFloatParameter(
+                    service,
+                    0,
+                    kIODisplayBrightnessKey as NSString,
+                    &brightness
+                )
+                guard readResult == KERN_SUCCESS else {
+                    continue
+                }
+                brightnessBeforeDim[id] = min(max(brightness, 0), 1)
+            }
+
+            IODisplaySetFloatParameter(
+                service,
+                0,
+                kIODisplayBrightnessKey as NSString,
+                Constants.dimmedBrightness
+            )
+        }
+    }
+
+    private func displayServices() -> [io_service_t] {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(
+            kIOMainPortDefault,
+            IOServiceMatching("IODisplayConnect"),
+            &iterator
+        ) == KERN_SUCCESS else {
+            return []
+        }
+        defer { IOObjectRelease(iterator) }
+
+        var services: [io_service_t] = []
+        while true {
+            let service = IOIteratorNext(iterator)
+            guard service != 0 else {
+                break
+            }
+            services.append(service)
+        }
+
+        return services
+    }
+
+    private func registryID(for service: io_service_t) -> UInt64? {
+        var id: UInt64 = 0
+        guard IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS else {
+            return nil
+        }
+        return id
+    }
+}
+
+private struct UserInputMonitor {
+    func idleTime() -> TimeInterval? {
+        let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .null)
+        guard idle.isFinite, idle >= 0 else {
+            return nil
+        }
+
+        return min(idle, ProcessInfo.processInfo.systemUptime)
+    }
+
+    func lastActivityUptime() -> TimeInterval? {
+        guard let idle = idleTime() else {
+            return nil
+        }
+
+        return max(0, ProcessInfo.processInfo.systemUptime - idle)
+    }
+}
+
 private enum TimerChoice: CaseIterable {
     case oneHour
     case twoHours
@@ -466,8 +595,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let menu = NSMenu()
     private let power = PowerController()
     private let batteryReader = BatteryReader()
+    private let displayController = DisplayController()
+    private let userInputMonitor = UserInputMonitor()
     private let aiProcessReader = AIProcessReader()
     private let refreshQueue = DispatchQueue(label: "dev.blocks.ClamshellKeeper.refresh")
+    private lazy var timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
     private lazy var menuBarIcon: NSImage? = {
         guard
             let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
@@ -486,8 +622,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var sessionOwned = false
     private var batterySafetyEnabled = true
     private var aiAutoOffEnabled = true
+    private var sleepDisplaysOnStart = true
     private var selectedTimer = TimerChoice.threeHours
     private var autoOffTimer: Timer?
+    private var autoOffDeadline: Date?
     private var refreshTimer: Timer?
     private var refreshInFlight = false
     private var privilegeHelperRefreshInFlight = false
@@ -498,6 +636,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var aiMissingSince: Date?
     private var aiLastProcessCount = 0
     private var aiProcessCheckFailed = false
+    private var lastDisplaySleepActivityUptime: TimeInterval?
     private var pendingTurnOffReason: String?
 
     private let statusMenuItem = NSMenuItem(title: "Status: Checking...", action: nil, keyEquivalent: "")
@@ -506,6 +645,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let timerMenuItem = NSMenuItem(title: "Timer", action: nil, keyEquivalent: "")
     private let aiAutoOffMenuItem = NSMenuItem(title: "AI Auto-Off: On", action: #selector(toggleAIAutoOff), keyEquivalent: "")
     private let aiStatusMenuItem = NSMenuItem(title: "AI: Waiting", action: nil, keyEquivalent: "")
+    private let sleepDisplaysMenuItem = NSMenuItem(title: "Sleep Display While On: On", action: #selector(toggleSleepDisplaysOnStart), keyEquivalent: "")
     private let setupMenuItem = NSMenuItem(title: "Install Privilege Helper", action: #selector(installPrivileges), keyEquivalent: "")
     private let batterySafetyMenuItem = NSMenuItem(title: "Battery Safety: On", action: #selector(toggleBatterySafety), keyEquivalent: "")
     private let copyRecoveryCommandMenuItem = NSMenuItem(title: "Copy Recovery Command", action: #selector(copyRecoveryCommand), keyEquivalent: "")
@@ -534,6 +674,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if sessionOwned {
             try? power.setSleepDisabled(false)
         }
+        displayController.restoreBrightness()
         power.releaseAssertions()
     }
 
@@ -552,6 +693,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
         toggleMenuItem.target = self
         aiAutoOffMenuItem.target = self
+        sleepDisplaysMenuItem.target = self
         setupMenuItem.target = self
         batterySafetyMenuItem.target = self
         copyRecoveryCommandMenuItem.target = self
@@ -574,6 +716,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
         menu.addItem(aiAutoOffMenuItem)
         menu.addItem(aiStatusMenuItem)
+        menu.addItem(sleepDisplaysMenuItem)
         menu.addItem(batterySafetyMenuItem)
         menu.addItem(.separator())
         menu.addItem(setupMenuItem)
@@ -628,6 +771,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         savePreferences()
         if aiAutoOffEnabled {
             refreshFromSystem(forcePower: false, forceAI: true)
+        }
+        updateMenu()
+    }
+
+    @objc private func toggleSleepDisplaysOnStart() {
+        sleepDisplaysOnStart.toggle()
+        savePreferences()
+        if sleepDisplaysOnStart, ownsActiveSession {
+            lastDisplaySleepActivityUptime = nil
+            scheduleDisplaySleep()
+        } else if !sleepDisplaysOnStart {
+            lastDisplaySleepActivityUptime = nil
+            displayController.restoreBrightness()
         }
         updateMenu()
     }
@@ -725,6 +881,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self.showNotification(title: Constants.appName, body: body)
                 self.updateMenu()
                 self.scheduleStateSync()
+                if enabled {
+                    self.scheduleDisplaySleep()
+                }
             case .failure(let error):
                 self.refreshPrivilegeHelperStatus(force: true)
                 self.showAlert(title: enabled ? "Could not turn on" : "Could not turn off", message: error.localizedDescription)
@@ -736,6 +895,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func startRefreshTimer() {
         refreshTimer = Timer.scheduledTimer(withTimeInterval: Constants.refreshInterval, repeats: true) { [weak self] _ in
             self?.refreshFromSystem(forcePower: false, forceAI: false)
+            self?.sleepDisplaysAfterIdleInputIfNeeded()
         }
     }
 
@@ -849,11 +1009,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func resetAutoOffTimer() {
         autoOffTimer?.invalidate()
         autoOffTimer = nil
+        autoOffDeadline = nil
 
         guard ownsActiveSession, let interval = selectedTimer.interval else {
             return
         }
 
+        autoOffDeadline = Date().addingTimeInterval(interval)
         autoOffTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             self?.setActive(false, reason: "Timer ended. Clamshell keep-awake is off.")
         }
@@ -870,15 +1032,67 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func invalidateAutoOffTimer() {
         autoOffTimer?.invalidate()
         autoOffTimer = nil
+        autoOffDeadline = nil
     }
 
     private func clearOwnedSessionState(save shouldSave: Bool) {
         sessionOwned = false
         invalidateAutoOffTimer()
         resetAIAutoOffState()
+        lastDisplaySleepActivityUptime = nil
+        displayController.restoreBrightness()
         power.releaseAssertions()
         if shouldSave {
             savePreferences()
+        }
+    }
+
+    private func scheduleDisplaySleep() {
+        guard ownsActiveSession, sleepDisplaysOnStart else {
+            return
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + Constants.displaySleepDelay) { [weak self] in
+            guard let self, self.ownsActiveSession, self.sleepDisplaysOnStart else {
+                return
+            }
+
+            self.sleepDisplaysNow()
+        }
+    }
+
+    private func sleepDisplaysAfterIdleInputIfNeeded() {
+        guard ownsActiveSession, sleepDisplaysOnStart, !busy else {
+            return
+        }
+
+        guard
+            let idleTime = userInputMonitor.idleTime(),
+            let lastActivityUptime = userInputMonitor.lastActivityUptime()
+        else {
+            return
+        }
+
+        if idleTime < Constants.displayIdleResleepDelay {
+            displayController.restoreBrightness()
+            return
+        }
+
+        if
+            let previous = lastDisplaySleepActivityUptime,
+            abs(previous - lastActivityUptime) < Constants.displayActivityTimestampTolerance
+        {
+            return
+        }
+
+        sleepDisplaysNow(lastActivityUptime: lastActivityUptime)
+    }
+
+    private func sleepDisplaysNow(lastActivityUptime: TimeInterval? = nil) {
+        lastDisplaySleepActivityUptime = lastActivityUptime ?? userInputMonitor.lastActivityUptime()
+
+        DispatchQueue.global(qos: .utility).async {
+            self.displayController.sleepDisplaysOrDimFallback()
         }
     }
 
@@ -981,9 +1195,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         return "AI: Waiting"
     }
 
+    private func autoOffTimeTitle() -> String? {
+        guard ownsActiveSession, let autoOffDeadline else {
+            return nil
+        }
+
+        return timeFormatter.string(from: autoOffDeadline)
+    }
+
     private func statusTitle() -> String {
         switch observedSleepDisabled {
         case .on:
+            if sessionOwned, let offTime = autoOffTimeTitle() {
+                return "Status: On - Off at \(offTime)"
+            }
             return sessionOwned ? "Status: On" : "Status: On (External)"
         case .off:
             return "Status: Off"
@@ -995,6 +1220,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func buttonTitle() -> String {
         switch observedSleepDisabled {
         case .on:
+            if sessionOwned, let offTime = autoOffTimeTitle() {
+                return "ON \(offTime)"
+            }
             return "ON"
         case .off:
             return "OFF"
@@ -1006,6 +1234,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func fallbackButtonTitle() -> String {
         switch observedSleepDisabled {
         case .on:
+            if sessionOwned, let offTime = autoOffTimeTitle() {
+                return "[ON \(offTime)] Clamshell"
+            }
             return sessionOwned ? "[ON] Clamshell" : "[EXT] Clamshell"
         case .off:
             return "[OFF] Clamshell"
@@ -1017,6 +1248,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func statusToolTip() -> String {
         switch observedSleepDisabled {
         case .on:
+            if sessionOwned, let offTime = autoOffTimeTitle() {
+                return "Clamshell keep-awake is on until \(offTime)"
+            }
             return sessionOwned ? "Clamshell keep-awake is on" : "SleepDisabled is on outside ClamshellKeeper"
         case .off:
             return "Clamshell keep-awake is off"
@@ -1046,9 +1280,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         setupMenuItem.isEnabled = !privilegeHelperStatus.isInstalled && !privilegeHelperRefreshInFlight
 
         timerMenuItem.title = "Timer: \(selectedTimer.title)"
+        if let offTime = autoOffTimeTitle() {
+            timerMenuItem.title += " (Off at \(offTime))"
+        }
         aiAutoOffMenuItem.title = "AI Auto-Off: \(aiAutoOffEnabled ? "On" : "Off")"
         aiAutoOffMenuItem.state = aiAutoOffEnabled ? .on : .off
         aiStatusMenuItem.title = aiStatusTitle()
+        sleepDisplaysMenuItem.title = "Sleep Display While On: \(sleepDisplaysOnStart ? "On" : "Off")"
+        sleepDisplaysMenuItem.state = sleepDisplaysOnStart ? .on : .off
         batterySafetyMenuItem.title = "Battery Safety: \(batterySafetyEnabled ? "On" : "Off")"
         batterySafetyMenuItem.state = batterySafetyEnabled ? .on : .off
 
@@ -1107,6 +1346,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             aiAutoOffEnabled = defaults.bool(forKey: DefaultsKey.aiAutoOffEnabled)
         }
 
+        if defaults.object(forKey: DefaultsKey.sleepDisplaysOnStart) != nil {
+            sleepDisplaysOnStart = defaults.bool(forKey: DefaultsKey.sleepDisplaysOnStart)
+        }
+
         if defaults.object(forKey: DefaultsKey.sessionOwned) != nil {
             sessionOwned = defaults.bool(forKey: DefaultsKey.sessionOwned)
         }
@@ -1117,6 +1360,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         defaults.set(selectedTimer.storageValue, forKey: DefaultsKey.selectedTimer)
         defaults.set(batterySafetyEnabled, forKey: DefaultsKey.batterySafetyEnabled)
         defaults.set(aiAutoOffEnabled, forKey: DefaultsKey.aiAutoOffEnabled)
+        defaults.set(sleepDisplaysOnStart, forKey: DefaultsKey.sleepDisplaysOnStart)
         defaults.set(sessionOwned, forKey: DefaultsKey.sessionOwned)
     }
 
