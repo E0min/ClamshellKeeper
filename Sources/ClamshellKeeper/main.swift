@@ -20,7 +20,6 @@ private enum Constants {
     static let refreshInterval: TimeInterval = 30
     static let aiPollInterval: TimeInterval = 60
     static let privilegeHelperStatusTTL: TimeInterval = 5 * 60
-    static let displaySleepDelay: TimeInterval = 1.2
     static let displayIdleResleepDelay: TimeInterval = 60
     static let displayActivityTimestampTolerance: TimeInterval = 1
     static let dimmedBrightness: Float = 0
@@ -780,7 +779,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         savePreferences()
         if sleepDisplaysOnStart, ownsActiveSession {
             lastDisplaySleepActivityUptime = nil
-            scheduleDisplaySleep()
+            sleepDisplaysAfterIdleInputIfNeeded()
         } else if !sleepDisplaysOnStart {
             lastDisplaySleepActivityUptime = nil
             displayController.restoreBrightness()
@@ -882,7 +881,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self.updateMenu()
                 self.scheduleStateSync()
                 if enabled {
-                    self.scheduleDisplaySleep()
+                    self.lastDisplaySleepActivityUptime = nil
+                    self.sleepDisplaysAfterIdleInputIfNeeded()
                 }
             case .failure(let error):
                 self.refreshPrivilegeHelperStatus(force: true)
@@ -1044,20 +1044,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         power.releaseAssertions()
         if shouldSave {
             savePreferences()
-        }
-    }
-
-    private func scheduleDisplaySleep() {
-        guard ownsActiveSession, sleepDisplaysOnStart else {
-            return
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + Constants.displaySleepDelay) { [weak self] in
-            guard let self, self.ownsActiveSession, self.sleepDisplaysOnStart else {
-                return
-            }
-
-            self.sleepDisplaysNow()
         }
     }
 

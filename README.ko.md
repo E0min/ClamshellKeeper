@@ -118,7 +118,7 @@ rm -rf "$HOME/Applications/ClamshellKeeper.app"
 - 타이머는 1h, 2h, 3h, 4h, Until Off를 지원합니다.
 - AI Auto-Off는 기본으로 켜져 있습니다. ClamshellKeeper가 Codex 또는 Claude Code CLI 프로세스를 한 번 감지한 뒤, 해당 AI 프로세스가 5분 동안 사라져 있으면 keep-awake를 끕니다.
 - AI Auto-Off는 프로세스 기반 추정입니다. Codex 또는 Claude Code가 인터랙티브 프롬프트에서 계속 열려 있으면 아직 실행 중인 것으로 봅니다.
-- Sleep Display While On은 기본으로 켜져 있습니다. keep-awake를 켠 직후와 마지막 입력 후 약 1분 뒤 화면 잠자기를 요청하고, 실패하면 조절 가능한 디스플레이 밝기를 낮춥니다.
+- Sleep Display While On은 기본으로 켜져 있습니다. keep-awake가 켜진 상태에서 마지막 입력 후 약 1분 뒤 화면 잠자기를 요청하고, 실패하면 조절 가능한 디스플레이 밝기를 낮춥니다.
 - 배터리 보호 기능은 기본으로 켜져 있습니다.
 - Mac이 배터리 전원으로 동작 중이고 잔량이 20%에 도달하면 ClamshellKeeper가 keep-awake를 끕니다.
 - 타이머, 배터리 보호, AI Auto-Off 설정은 앱을 다시 실행해도 유지됩니다.

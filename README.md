@@ -118,7 +118,7 @@ rm -rf "$HOME/Applications/ClamshellKeeper.app"
 - Timers are available for 1h, 2h, 3h, 4h, or Until Off.
 - AI Auto-Off is on by default. After ClamshellKeeper sees a Codex or Claude Code CLI process, it turns keep-awake off if those AI processes are gone for 5 minutes.
 - AI Auto-Off is process-based. If Codex or Claude Code stays open at an interactive prompt, ClamshellKeeper treats it as still running.
-- Sleep Display While On is on by default. The app asks macOS to sleep the display after keep-awake turns on and again after about 1 minute without keyboard, mouse, or trackpad input. If that request fails, it falls back to dimming controllable displays.
+- Sleep Display While On is on by default. While keep-awake is on, the app asks macOS to sleep the display after about 1 minute without keyboard, mouse, or trackpad input. If that request fails, it falls back to dimming controllable displays.
 - Battery safety is on by default.
 - If the Mac is on battery and reaches 20%, ClamshellKeeper turns keep-awake off.
 - Timer, battery safety, and AI Auto-Off preferences are saved between launches.
