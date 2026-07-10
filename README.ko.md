@@ -4,6 +4,12 @@
 
 Codex나 Claude Code를 오래 돌려놓고 MacBook을 닫고 싶은 사람을 위한 macOS 메뉴 막대 앱입니다. 클램쉘 모드에서도 Mac이 잠들지 않게 유지해 AI 작업이 계속 돌 수 있게 하고, 켜둔 채 잊어버리는 상황을 줄이기 위해 3시간 기본 타이머와 AI 작업 종료 감지를 넣었습니다. Windows에서는 동작하지 않습니다.
 
+> **뚜껑은 닫고, 작업은 계속.**
+>
+> 긴 Codex 또는 Claude Code 작업을 시작하고 MacBook을 닫으세요. ClamshellKeeper가 작업을 계속 실행한 뒤 세션이 끝나면 안전하게 정리합니다.
+
+[시작하기](#소스에서-빌드) · [안전 모델](#안전-모델) · [English](README.md)
+
 ![ClamshellKeeper app icon](Assets/AppIcon.png)
 
 > 소스 빌드 전용 프리뷰입니다. Developer ID 서명, notarization, stapling, checksum, Gatekeeper 테스트가 끝나기 전까지는 공개 `.app.zip`을 제공하지 않습니다.
@@ -13,6 +19,13 @@ Codex나 Claude Code를 오래 돌려놓고 MacBook을 닫고 싶은 사람을 �
 Codex나 Claude Code에 오래 걸리는 작업을 맡겨두고 잠깐 자리를 비우거나 노트북을 닫고 싶을 때가 있습니다. 그런데 MacBook이 잠들면 터미널 작업도 멈출 수 있고, 반대로 잠자기를 막아둔 채로 방치하면 배터리와 발열이 부담됩니다.
 
 ClamshellKeeper는 클램쉘 keep-awake를 메뉴 막대에서 켜고 끄되, 작업이 끝났거나 시간이 지나면 안전하게 다시 꺼지는 기본값을 우선합니다.
+
+## 10초 사용 흐름
+
+1. 오래 걸리는 Codex 또는 Claude Code 작업을 시작합니다.
+2. ClamshellKeeper를 켭니다.
+3. MacBook 덮개를 닫습니다.
+4. 작업이 끝난 뒤 돌아오면 타이머, AI 감지, 배터리 보호, crash watchdog이 세션을 정리합니다.
 
 ## 이번 버전의 핵심
 

@@ -4,6 +4,12 @@
 
 macOS menu bar app for people who want to start a long Codex or Claude Code task, close their MacBook, and let the work continue in clamshell mode. It keeps the Mac awake, defaults to a 3h session, and can turn itself off after Codex or Claude Code CLI work appears to finish. It does not run on Windows.
 
+> **Close the lid. Keep the work alive.**
+>
+> Start a long Codex or Claude Code task, shut your MacBook, and walk away. ClamshellKeeper keeps the work running, then gets out of the way when the session ends.
+
+[Get started](#build-from-source) · [See the safety model](#safety-model) · [한국어](README.ko.md)
+
 ![ClamshellKeeper app icon](Assets/AppIcon.png)
 
 > Source-build-only preview. No public `.app.zip` is provided until the app is Developer ID signed, notarized, stapled, checksumed, and Gatekeeper-tested.
@@ -13,6 +19,13 @@ macOS menu bar app for people who want to start a long Codex or Claude Code task
 Sometimes you hand a long task to Codex or Claude Code, step away, and want to close the laptop. If the MacBook sleeps, terminal work can stop. If you leave sleep disabled indefinitely, battery and heat become the next problem.
 
 ClamshellKeeper puts clamshell keep-awake in the menu bar while keeping the default behavior bounded and reversible.
+
+## The 10-second demo
+
+1. Start a long-running Codex or Claude Code task.
+2. Turn ClamshellKeeper on.
+3. Close the MacBook lid.
+4. Come back to a finished task; the timer, AI detection, battery safety, and crash watchdog handle the cleanup.
 
 ## What's New
 
