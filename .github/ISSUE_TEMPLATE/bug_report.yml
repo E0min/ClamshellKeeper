@@ -28,8 +28,31 @@ body:
       placeholder: "macOS 15.5"
     validations:
       required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App version, build, and commit
+      description: Copy the Version row from the ClamshellKeeper menu.
+      placeholder: "0.1.0 (6) abcdef123456"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Mac model and CPU architecture
+      placeholder: "MacBook Pro 14-inch (M3 Pro), arm64"
+    validations:
+      required: true
+  - type: textarea
+    id: session-context
+    attributes:
+      label: Session and power context
+      description: Include AC/battery state, battery percentage, external displays, timer choice, Power Access status, and enabled safety options.
+    validations:
+      required: true
   - type: textarea
     id: logs
     attributes:
       label: Relevant output
+      description: Include `pmset -g | grep SleepDisabled` when relevant. Remove usernames, paths, tokens, and other private command-line data.
       render: shell

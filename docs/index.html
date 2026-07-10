@@ -133,12 +133,19 @@
       <h2>Exact privileged scope</h2>
       <pre><code>/usr/bin/pmset -a disablesleep 1
 /usr/bin/pmset -a disablesleep 0</code></pre>
-      <p>The optional sudoers helper grants only those two exact commands.</p>
+      <p>Managed sessions require a limited <code>NOPASSWD</code> rule for only those commands, so automatic Off never waits for an administrator prompt.</p>
+    </section>
+
+    <section>
+      <h2>Bounded by design</h2>
+      <p>A 3-hour default timer, 20% battery cutoff, thermal protection, current-user AI process detection, and idle display sleep keep long-running work bounded.</p>
+      <p>Before turning keep-awake on, ClamshellKeeper confirms the baseline is Off, writes a private durable lease, and starts a user-space session guardian. The guardian journals a suspended command-group identity before resuming the serialized On transition, so recovery can terminate delayed work before Off. It also handles app exit, heartbeat expiry, stalled activation/release, plus the absolute deadline when a bounded timer is selected.</p>
     </section>
 
     <section>
       <h2>Undo everything</h2>
       <pre><code>sudo /usr/bin/pmset -a disablesleep 0
+rm -f "$HOME/Library/Application Support/ClamshellKeeper/managed-session.json"
 sudo rm -f /private/etc/sudoers.d/clamshellkeeper</code></pre>
     </section>
   </main>

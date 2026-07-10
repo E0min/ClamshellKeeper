@@ -13,6 +13,7 @@ Requirements:
 ```sh
 git clone https://github.com/E0min/ClamshellKeeper.git
 cd ClamshellKeeper
+swift test
 swift build -c release
 ./Scripts/build-app.sh
 ```
@@ -34,13 +35,20 @@ build/ClamshellKeeper.app
 /usr/bin/pmset -a disablesleep 0
 ```
 
+- Keep automatic Off paths noninteractive. Only the explicit Limited Power Access installer may show an administrator prompt.
+- Preserve the lease ordering invariant: confirmed baseline Off, durable `.arming` lease, ready watchdog, `.activating`, suspended process-group identity fsynced before resume, On, `.active`, then verified Off and a `.released` tombstone before guardian cancellation and lease removal.
+- Add or update tests for command execution, lease transitions, watchdog policy, timers, and AI process matching.
+
 ## Smoke Check
 
 Before opening a PR that touches power behavior:
 
 ```sh
-swift build -c release
+swift test
+swift build -c release -Xswiftc -strict-concurrency=complete -Xswiftc -warn-concurrency -Xswiftc -warnings-as-errors
 ./Scripts/build-app.sh
 sudo /usr/bin/pmset -a disablesleep 0
 pmset -g | grep SleepDisabled
 ```
+
+`VERSION` is the marketing-version source of truth. The bundle build number comes from Git commit count and the exact commit (including a `-dirty` marker for local changes) is embedded in `Info.plist`.

@@ -18,9 +18,24 @@ ClamshellKeeper is designed around only these privileged system commands:
 /usr/bin/pmset -a disablesleep 0
 ```
 
+Managed sessions require the exact limited `NOPASSWD` rule so every automatic Off path remains noninteractive.
+
+## Safety Model
+
+- Default bounded session deadline: 3 hours. Selecting Until Off removes the deadline while crash and heartbeat protection remain active.
+- Battery cutoff: 20%, with unknown-power and serious-thermal fail-safe handling.
+- AI Auto-Off: current-user Codex and Claude Code CLI process detection plus a 5-minute grace period.
+- Display sleep request: after roughly 1 minute of idle input, with no brightness-zero fallback.
+- Durable private lease: written before `SleepDisabled=1`, with an absolute deadline when a bounded timer is selected.
+- Session guardian watchdog: baseline-Off validation, suspended process-group journaling before serialized On, delayed-command termination before Off, app-exit recovery, heartbeat expiry, stalled activation/release, and configured-deadline enforcement.
+- Normal Quit completes only after verified Off.
+
+The watchdog does not survive logout or reboot. A stale lease is reconciled on the next app launch; Launch at Login reduces the recovery window.
+
 ## Recovery
 
 ```sh
 sudo /usr/bin/pmset -a disablesleep 0
+rm -f "$HOME/Library/Application Support/ClamshellKeeper/managed-session.json"
 sudo rm -f /private/etc/sudoers.d/clamshellkeeper
 ```

@@ -5,18 +5,35 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
       - name: Show Swift version
         run: swift --version
-      - name: Build Swift package
-        run: swift build -c release
+      - name: Validate shell scripts
+        run: bash -n Scripts/*.sh
+      - name: Run tests
+        run: swift test
+      - name: Strict concurrency build
+        run: swift build -c release -Xswiftc -strict-concurrency=complete -Xswiftc -warn-concurrency -Xswiftc -warnings-as-errors
       - name: Build app bundle
         run: ./Scripts/build-app.sh
       - name: Verify bundle signature
-        run: codesign --verify --deep --strict --verbose=2 build/ClamshellKeeper.app
+        run: |
+          codesign --verify --strict --verbose=2 build/ClamshellKeeper.app
+          codesign --verify --strict --verbose=2 build/ClamshellKeeper.app/Contents/Helpers/ClamshellKeeperWatchdog
       - name: Validate Info.plist
-        run: plutil -lint build/ClamshellKeeper.app/Contents/Info.plist
+        run: |
+          test "$(git rev-parse --is-shallow-repository)" = "false"
+          plutil -lint build/ClamshellKeeper.app/Contents/Info.plist
+          test "$(plutil -extract CFBundleShortVersionString raw build/ClamshellKeeper.app/Contents/Info.plist)" = "$(tr -d '[:space:]' < VERSION)"
+          test "$(plutil -extract CFBundleVersion raw build/ClamshellKeeper.app/Contents/Info.plist)" = "$(git rev-list --count HEAD)"
+          test "$(plutil -extract ClamshellKeeperGitCommit raw build/ClamshellKeeper.app/Contents/Info.plist)" = "$(git rev-parse --short=12 HEAD)"

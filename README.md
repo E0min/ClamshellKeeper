@@ -22,7 +22,8 @@ ClamshellKeeper puts clamshell keep-awake in the menu bar while keeping the defa
 - While keep-awake is on, the app asks macOS to sleep the display again after about 1 minute without keyboard, mouse, or trackpad input, so the screen can turn off while work continues.
 - The menu bar status shows the scheduled timer-based off time.
 - The app distinguishes sessions it turned on from an already-enabled external `SleepDisabled` state.
-- The optional helper allows only `pmset -a disablesleep 1` and `pmset -a disablesleep 0`.
+- Every managed session is journaled before `SleepDisabled` changes. A separate unprivileged watchdog owns the guarded On transition and turns it Off if the app exits, hangs, or misses its deadline.
+- Limited Power Access allows only `pmset -a disablesleep 1` and `pmset -a disablesleep 0`; managed sessions do not start unless the exact noninteractive rule is ready.
 - The recovery command can be copied from the menu.
 
 ## What It Does
@@ -34,7 +35,7 @@ ClamshellKeeper toggles only these system power commands:
 /usr/bin/pmset -a disablesleep 0
 ```
 
-Admin rights are needed because `pmset -a disablesleep` changes system-wide macOS power settings. The optional sudoers helper grants only those two exact commands, not broad passwordless sudo. It does not install a persistent privileged daemon.
+Admin rights are needed because `pmset -a disablesleep` changes system-wide macOS power settings. Limited Power Access grants only those two exact commands, not broad passwordless sudo. It is required so automatic safety paths never wait for an administrator prompt while you are away. ClamshellKeeper does not install a persistent privileged daemon.
 
 ## Platform Support
 
@@ -53,6 +54,7 @@ Requirements:
 ```sh
 git clone https://github.com/E0min/ClamshellKeeper.git
 cd ClamshellKeeper
+swift test
 ./Scripts/build-app.sh
 ```
 
@@ -71,19 +73,18 @@ open "$HOME/Applications/ClamshellKeeper.app"
 
 If an older copy is already running, quit it from the menu bar and open it again.
 
-## Enable The Limited Helper
+## Enable Limited Power Access
 
-From the app menu, choose `Install Privilege Helper`, or run:
+The first managed session offers to install Limited Power Access. You can also choose `Install Limited Power Access...` from the app menu, or run:
 
 ```sh
 sudo ./Scripts/install-sudoers.sh
 ```
 
-Verify the helper scope:
+Verify the complete rule and its `NOPASSWD` scope:
 
 ```sh
-sudo -n -l /usr/bin/pmset -a disablesleep 1
-sudo -n -l /usr/bin/pmset -a disablesleep 0
+sudo -n -l
 ```
 
 Check the current system state:
@@ -112,17 +113,25 @@ Remove the app:
 rm -rf "$HOME/Applications/ClamshellKeeper.app"
 ```
 
+After confirming `SleepDisabled` is `0`, stale local recovery state can be removed with:
+
+```sh
+rm -f "$HOME/Library/Application Support/ClamshellKeeper/managed-session.json"
+```
+
 ## Safety Defaults
 
 - Turning keep-awake on starts with a 3h timer by default.
 - Timers are available for 1h, 2h, 3h, 4h, or Until Off.
 - AI Auto-Off is on by default. After ClamshellKeeper sees a Codex or Claude Code CLI process, it turns keep-awake off if those AI processes are gone for 5 minutes.
-- AI Auto-Off is process-based. If Codex or Claude Code stays open at an interactive prompt, ClamshellKeeper treats it as still running.
-- Sleep Display While On is on by default. While keep-awake is on, the app asks macOS to sleep the display after about 1 minute without keyboard, mouse, or trackpad input. If that request fails, it falls back to dimming controllable displays.
+- AI Auto-Off scans only the current user's process list and excludes desktop-app internals. It is still process-based: if Codex or Claude Code stays open at an interactive prompt, ClamshellKeeper treats it as running.
+- Sleep Display While On is on by default. While keep-awake is on, the app asks macOS to sleep the display after about 1 minute without keyboard, mouse, or trackpad input. A failed request is ignored; the app never forces display brightness to zero.
 - Battery safety is on by default.
 - If the Mac is on battery and reaches 20%, ClamshellKeeper turns keep-awake off.
+- Unknown power status ends a session when Battery Safety is enabled; serious thermal pressure always ends it.
 - Timer, battery safety, and AI Auto-Off preferences are saved between launches.
-- Quitting the app turns off app-owned keep-awake sessions.
+- A private `0600` lease records session ownership, process-start identities, guarded command-group identity, and phase transitions before activation and, for bounded timers, the absolute deadline. The watchdog performs On only after confirming the baseline is Off and journaling a suspended process group, then enforces parent exit, heartbeat expiry, activation/release timeouts, and any configured deadline.
+- Normal Quit waits for confirmed Off and refuses to silently abandon an app-owned session.
 - Recovery command if anything looks wrong:
 
 ```sh
@@ -134,6 +143,9 @@ sudo /usr/bin/pmset -a disablesleep 0
 Relevant implementation paths:
 
 - Power and sudoers flow: [`Sources/ClamshellKeeper/main.swift`](Sources/ClamshellKeeper/main.swift)
+- Durable lease and safe command runner: [`Sources/ClamshellKeeperCore`](Sources/ClamshellKeeperCore)
+- Session guardian watchdog: [`Sources/ClamshellKeeperWatchdog/main.swift`](Sources/ClamshellKeeperWatchdog/main.swift)
+- Regression tests: [`Tests/ClamshellKeeperCoreTests`](Tests/ClamshellKeeperCoreTests)
 - App bundle build: [`Scripts/build-app.sh`](Scripts/build-app.sh)
 - Limited sudoers installer: [`Scripts/install-sudoers.sh`](Scripts/install-sudoers.sh)
 
@@ -144,6 +156,7 @@ Relevant implementation paths:
 - `Sleep Display While On` is a display-sleep request. Keyboard, mouse, or trackpad input can wake the display again, and the app requests display sleep again on the next idle cycle.
 - AI Auto-Off is process-based. If an AI CLI remains open at a prompt, the app cannot know that the actual task is finished.
 - If another app or a manual command enabled `SleepDisabled`, ClamshellKeeper shows it as an external session and does not apply automatic policies.
+- The user-space watchdog protects app crashes, hangs, and missed deadlines while the login session is alive. It cannot survive logout or reboot; a stale lease is recovered the next time ClamshellKeeper launches. Launch at Login shortens that recovery window.
 
 ## How It Compares
 
@@ -160,7 +173,7 @@ This table is intentionally narrow. It covers clamshell keep-awake transparency 
 
 ## Release Posture
 
-`v0.1.0` is a source-build preview. Public binary downloads are blocked until:
+`v0.1.0` and the current `v0.2.0` development line are source-build-only previews. Public binary downloads are blocked until:
 
 - Developer ID signing is configured.
 - The app is notarized and stapled.
@@ -173,6 +186,7 @@ This table is intentionally narrow. It covers clamshell keep-awake transparency 
 Forks and small fixes are welcome. Start with:
 
 ```sh
+swift test
 swift build -c release
 ./Scripts/build-app.sh
 ```
