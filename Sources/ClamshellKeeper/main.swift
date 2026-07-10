@@ -635,6 +635,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var aiMissingSince: Date?
     private var aiLastProcessCount = 0
     private var aiProcessCheckFailed = false
+    private var displaySleepNotBeforeUptime: TimeInterval?
     private var lastDisplaySleepActivityUptime: TimeInterval?
     private var pendingTurnOffReason: String?
 
@@ -778,9 +779,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         sleepDisplaysOnStart.toggle()
         savePreferences()
         if sleepDisplaysOnStart, ownsActiveSession {
+            displaySleepNotBeforeUptime = ProcessInfo.processInfo.systemUptime + Constants.displayIdleResleepDelay
             lastDisplaySleepActivityUptime = nil
             sleepDisplaysAfterIdleInputIfNeeded()
         } else if !sleepDisplaysOnStart {
+            displaySleepNotBeforeUptime = nil
             lastDisplaySleepActivityUptime = nil
             displayController.restoreBrightness()
         }
@@ -881,6 +884,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self.updateMenu()
                 self.scheduleStateSync()
                 if enabled {
+                    self.displaySleepNotBeforeUptime = ProcessInfo.processInfo.systemUptime + Constants.displayIdleResleepDelay
                     self.lastDisplaySleepActivityUptime = nil
                     self.sleepDisplaysAfterIdleInputIfNeeded()
                 }
@@ -1039,6 +1043,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         sessionOwned = false
         invalidateAutoOffTimer()
         resetAIAutoOffState()
+        displaySleepNotBeforeUptime = nil
         lastDisplaySleepActivityUptime = nil
         displayController.restoreBrightness()
         power.releaseAssertions()
@@ -1049,6 +1054,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func sleepDisplaysAfterIdleInputIfNeeded() {
         guard ownsActiveSession, sleepDisplaysOnStart, !busy else {
+            return
+        }
+
+        let currentUptime = ProcessInfo.processInfo.systemUptime
+        if let notBefore = displaySleepNotBeforeUptime, currentUptime < notBefore {
             return
         }
 
