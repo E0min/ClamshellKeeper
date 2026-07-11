@@ -175,6 +175,21 @@ sudo /usr/bin/pmset -a disablesleep 0
 
 이 표는 의도적으로 좁은 범위만 다룹니다. 클램쉘 keep-awake의 투명성만 비교합니다.
 
+### 왜 `caffeinate`가 아니라 ClamshellKeeper인가?
+
+`caffeinate`는 잠깐 잠자기를 막는 일회성 명령으로 훌륭합니다. ClamshellKeeper는 다른 문제를 해결합니다. Codex나 Claude Code를 오래 실행하고 MacBook 덮개를 닫은 뒤, 세션 자체가 종료와 복구를 관리하도록 만드는 도구입니다.
+
+ClamshellKeeper에는 단순 CLI assertion에 없는 세션 관리 계층이 있습니다:
+
+- 잊기 쉬운 백그라운드 명령 대신 기본 제한 시간 타이머
+- 작업이 끝난 것으로 보일 때 AI 프로세스 자동 OFF
+- 배터리·발열 안전장치
+- 메뉴 막대 상태, 예정 종료 시각, 복구 명령
+- 앱 hang·crash 이후 복구하는 durable lease와 watchdog
+- 정확히 두 명령만 허용하는 sudoers 범위와 클램쉘용 `disablesleep` 제어
+
+대신 macOS 전용이고, 최초 1회 Limited Power Access 설정이 필요하며, 현재는 소스 빌드 전용입니다. 임시로 잠자기만 막을 때는 `caffeinate`를, 덮개를 닫은 뒤에도 세션이 스스로 관리되어야 할 때는 ClamshellKeeper를 사용하면 됩니다.
+
 | 선택지 | 초점 | 정확한 시스템 변경 표시 | 되돌리기 문서 | 비고 |
 | --- | --- | --- | --- | --- |
 | ClamshellKeeper | 클램쉘 keep-awake 메뉴 막대 토글 | 예, `pmset -a disablesleep 1/0` | 예 | 서명된 릴리스가 준비될 때까지 소스 빌드 전용 |

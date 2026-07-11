@@ -175,6 +175,21 @@ Relevant implementation paths:
 
 This table is intentionally narrow. It covers clamshell keep-awake transparency only.
 
+### Why ClamshellKeeper instead of `caffeinate`?
+
+`caffeinate` is excellent for a quick, one-off sleep-prevention command. ClamshellKeeper is for a different job: managing a long-running MacBook clamshell session around Codex or Claude Code.
+
+ClamshellKeeper adds the session layer that a raw CLI assertion does not provide:
+
+- A bounded default timer instead of an easy-to-forget background command
+- AI-process auto-off after work appears to finish
+- Battery and thermal safety
+- A menu bar state, scheduled off time, and recovery command
+- A durable lease and watchdog that can recover after app hangs or crashes
+- Direct `disablesleep` control for the closed-lid workflow, with an exact two-command sudoers scope
+
+The tradeoff is intentional: ClamshellKeeper needs macOS, a one-time Limited Power Access setup, and a source-build-only workflow for now. Use `caffeinate` when you only need a temporary assertion; use ClamshellKeeper when the session needs to manage itself after you close the lid.
+
 | Option | Focus | Shows exact system change | Reversible docs | Notes |
 | --- | --- | --- | --- | --- |
 | ClamshellKeeper | Clamshell keep-awake menu bar toggle | Yes, `pmset -a disablesleep 1/0` | Yes | Source-build-only until signed release is ready |
